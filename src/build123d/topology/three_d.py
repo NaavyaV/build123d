@@ -176,6 +176,7 @@ from .two_d import (
     Mixin2D,
     Shell,
     _frame_for_is_frenet,
+    _separate_sweep_ends,
     _set_sweep_mode,
     sort_wires_by_build_order,
 )
@@ -971,65 +972,6 @@ def _check_sweep_profile(profile: Wire) -> None:
                 "planar profile, or the Solid itself."
             )
         explorer.Next()
-
-
-def _separate_sweep_ends(builder: BRepOffsetAPI_MakePipeShell) -> TopoDS_Shape:
-    """The shape a sweep built, with its two ends sharing no vertex
-
-    A section can arrive at the end of the path touching where it set out
-    from: a profile one pitch wide, swept one turn of a helix, ends standing
-    on its start. The kernel's pipe builder then gives a vertex of the last
-    section and the vertex of the first section it lands on as one vertex,
-    though the surface passes through that point twice. The result checks as
-    valid, but cutting it leaves a piece that is not. Here the edges that
-    meet at such a vertex on the side of the last section are given a vertex
-    of their own. No curve or surface changes.
-
-    A sweep round a closed path is left as built: its last section is its
-    first, and the edges at each of their vertices are one group.
-    """
-    swept = builder.Shape()
-    first, last = (
-        Shape.cast(end) for end in (builder.FirstShape(), builder.LastShape())
-    )
-    shared = set(first.vertices()) & set(last.vertices())
-    if not shared:
-        return swept
-
-    # The pairs of edges that follow one another through a shared vertex,
-    # round the boundary of each face
-    corners: dict[Vertex, list[tuple[Edge, Edge]]] = {v: [] for v in shared}
-    for face in Shape.cast(swept).faces():
-        for wire in face.wires():
-            order = list(wire.edges())
-            for before, after in zip(order, order[1:] + order[:1]):
-                corner = Vertex(TopExp.LastVertex_s(before.wrapped, True))
-                if corner in shared:
-                    corners[corner].append((before, after))
-
-    # Each edge to change, with the vertices it is to swap
-    swaps: dict[Edge, BRepTools_ReShape] = {}
-    for vertex, pairs in corners.items():
-        # The edges on the side of the last section: its own, and those
-        # reached from them round the corners of the faces
-        group = {edge for edge in last.edges() if vertex in edge.vertices()}
-        size = 0
-        while len(group) != size:
-            size = len(group)
-            group.update(edge for pair in pairs if group & set(pair) for edge in pair)
-        if group & set(first.edges()):
-            continue  # a closed sweep
-        twin = Vertex(*vertex)
-        BRep_Builder().UpdateVertex(twin.wrapped, BRep_Tool.Tolerance_s(vertex.wrapped))
-        for edge in group:
-            swaps.setdefault(edge, BRepTools_ReShape()).Replace(
-                vertex.wrapped.Oriented(ta.TopAbs_FORWARD), twin.wrapped
-            )
-
-    separate = BRepTools_ReShape()
-    for edge, swap in swaps.items():
-        separate.Replace(edge.wrapped, swap.Apply(edge.wrapped))
-    return separate.Apply(swept)
 
 
 def _forward_solid(solid: TopoDS_Solid) -> TopoDS_Solid:
@@ -2693,7 +2635,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         if make_solid:
             builder.MakeSolid()
 
-        swept = cls(TopoDS.Solid(builder.Shape()))
+        swept = cls(TopoDS.Solid(_separate_sweep_ends(builder)))
         # The kernel reports success for a sweep that folds over itself
         if make_solid and not swept.is_valid:
             warnings.warn(

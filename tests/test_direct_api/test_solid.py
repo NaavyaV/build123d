@@ -423,21 +423,33 @@ class TestSolid(unittest.TestCase):
         # on its start. The kernel joins the two ends at a vertex, and a cut
         # that keeps that vertex is then invalid
         pitch = 2
-        path = Edge.make_helix(pitch, pitch, 5)
-        upright = Plane(path @ 0, x_dir=(0, 0, 1), z_dir=(0, 1, 0))
         triangle = Face(Wire.make_polygon([(-1, 0), (1, 0), (0, 1)]))
-        for section, vertices in (
-            (triangle, 6),  # one edge a pitch long: one vertex to separate
-            (Rectangle(pitch, 1).face(), 8),  # two, both on one edge of an end
-        ):
-            with self.subTest(vertices=vertices):
-                placed = upright * section
-                swept = Solid.sweep(placed, path, binormal=(0, 0, 1))
+        for lefthand in (False, True):
+            path = Edge.make_helix(pitch, pitch, 5, lefthand=lefthand)
+            upright = Plane(path @ 0, x_dir=(0, 0, 1), z_dir=(0, 1, 0))
+            for section, vertices in (
+                (triangle, 6),  # one edge a pitch long: one vertex to separate
+                (Rectangle(pitch, 1).face(), 8),  # two, both on one edge of an end
+            ):
+                with self.subTest(lefthand=lefthand, vertices=vertices):
+                    placed = upright * section
+                    swept = Solid.sweep(placed, path, binormal=(0, 0, 1))
+                    start, end = swept.faces().filter_by(GeomType.PLANE)
+                    self.assertFalse(set(start.vertices()) & set(end.vertices()))
+                    self.assertEqual(len(swept.vertices()), vertices)
+                    one_turn = 2 * math.pi * placed.center().X * placed.area
+                    self.assertAlmostEqual(swept.volume, one_turn, 5)
+                    kept = swept.split(Plane.XY.offset(2), keep=Keep.BOTTOM)
+                    self.assertTrue(kept.is_valid)
+
+            # Through two sections, the last standing on the first
+            with self.subTest(lefthand=lefthand, sweep="multi"):
+                placed = upright * triangle
+                swept = Solid.sweep_multi(
+                    [placed, Pos(Z=pitch) * placed], path, binormal=(0, 0, 1)
+                )
                 start, end = swept.faces().filter_by(GeomType.PLANE)
                 self.assertFalse(set(start.vertices()) & set(end.vertices()))
-                self.assertEqual(len(swept.vertices()), vertices)
-                one_turn = 2 * math.pi * placed.center().X * placed.area
-                self.assertAlmostEqual(swept.volume, one_turn, 5)
                 kept = swept.split(Plane.XY.offset(2), keep=Keep.BOTTOM)
                 self.assertTrue(kept.is_valid)
 
